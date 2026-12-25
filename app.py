@@ -23,6 +23,7 @@ SAMPLE_QUESTIONS = [
     "Identify the lowest performing region and generate a chart.",
     "Analyse data quality and summarise sales performance.",
     "Show me a chart for the previous analysis.",
+    "Clean the data and remove duplicate records.",
     "Summarise the dataset, check data quality and find the highest revenue region.",
 ]
 
@@ -36,12 +37,19 @@ def reset_chat() -> None:
 
 
 def set_dataset(data: bytes, name: str) -> None:
-    """Load a dataset; memory is cleared only if the content changed."""
-    df = load_csv(data)
+    """Load a dataset. Unchanged content keeps memory and any applied cleaning."""
     digest = hashlib.sha256(data).hexdigest()
-    if digest != st.session_state.get("digest"):
-        reset_chat()
-    st.session_state.update(df=df, name=name, digest=digest)
+    if digest == st.session_state.get("digest"):
+        return
+    df = load_csv(data)
+    reset_chat()
+    st.session_state.update(df=df, original_df=df, name=name, digest=digest, cleaned=False)
+    st.session_state.version = st.session_state.get("version", 0) + 1
+
+
+def use_data(df: pd.DataFrame, cleaned: bool) -> None:
+    """Switch the working data; `version` expires older Apply buttons."""
+    st.session_state.update(df=df, cleaned=cleaned, version=st.session_state.version + 1)
 
 
 def safe_markdown(text: str) -> str:
@@ -54,6 +62,21 @@ def show_results(turn: dict, index: int) -> None:
         data = item["data"]
         if item["tool"] == "chart_generator":
             st.plotly_chart(data["figure"], key=f"chart-{index}-{number}")
+        elif item["tool"] == "data_cleaner":
+            cleaned = data["cleaned"]
+            st.dataframe(cleaned.head(20), hide_index=True)
+            if data["fill_values"]:
+                st.caption("Filled with:")
+                st.json(data["fill_values"])
+            st.download_button(
+                "Download cleaned CSV", cleaned.to_csv(index=False), "cleaned_data.csv",
+                "text/csv", key=f"download-{index}-{number}",
+            )
+            if turn.get("version") == st.session_state.version and st.button(
+                "Apply cleaned data", key=f"apply-{index}-{number}"
+            ):
+                use_data(cleaned, cleaned=True)
+                st.rerun()
         elif item["tool"] == "group_analyzer":
             st.dataframe(pd.DataFrame(data["results"]), hide_index=True)
         elif item["tool"] == "statistical_analyzer":
@@ -100,7 +123,7 @@ def ask(question: str, llm) -> None:
         "question": state["question"], "answer": state["answer"], "results": state["results"],
         "trace": state["trace"], "source": state["source"], "attempts": state["attempts"],
         "answer_source": state["answer_source"], "notices": state["notices"],
-        "rationale": state["plan"].rationale,
+        "rationale": state["plan"].rationale, "version": st.session_state.version,
     })
 
 
@@ -123,11 +146,17 @@ def main() -> None:
                 st.error(f"{exc} The previous dataset is still loaded.")
         if st.button("Load sample dataset"):
             set_dataset(SAMPLE_PATH.read_bytes(), "Sample retail sales")
+            use_data(st.session_state.original_df, cleaned=False)
             st.session_state.upload_key += 1  # empties the uploader
             st.rerun()
         df = st.session_state.df
         st.subheader("Dataset")
         st.text(st.session_state.name)
+        if st.session_state.cleaned:
+            st.caption("Cleaned version in use.")
+            if st.button("Restore original data"):
+                use_data(st.session_state.original_df, cleaned=False)
+                st.rerun()
         st.caption(
             f"{len(numeric_columns(df))} numerical, {len(categorical_columns(df))} categorical columns"
         )

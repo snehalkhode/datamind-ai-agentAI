@@ -61,6 +61,32 @@ def _has(question: str, *words: str) -> bool:
     return any(re.search(rf"\b{w}", question) for w in words)
 
 
+_CLEANING = re.compile(
+    r"\bclean(ing)?\b|\bdedup|\btrim\b|\b(remove|drop|delete)\b.*\b(duplicate|missing|null|blank)"
+    r"|\b(fill|impute)\b.*\b(missing|null|blank)"
+)
+
+
+def cleaning_plan(q: str) -> Plan:
+    """Fallback arguments for a cleaning request."""
+    if _has(q, "not\\b", "don't", "without"):
+        return Plan(unsupported_reason="Please say only what should be cleaned.")
+    general = bool(re.search(r"\bclean", q))
+    if re.search(r"\b(fill|impute)\b", q):
+        missing = "fill"
+    elif re.search(r"\b(remove|drop|delete)\b.*\b(missing|null|blank)", q):
+        missing = "drop_rows"
+    else:
+        missing = "keep"
+    arguments = {
+        "remove_duplicates": general or "dup" in q,
+        "missing": missing,
+        "trim_whitespace": general or "trim" in q,
+    }
+    call = ToolCall(tool="data_cleaner", arguments=arguments, reason="Keyword match")
+    return Plan(tool_calls=[call], rationale="Deterministic cleaning request.")
+
+
 def fallback_plan(question: str, df: pd.DataFrame, context: dict[str, Any]) -> Plan:
     """Keyword routing for straightforward queries. No LLM involved."""
     q = " ".join(question.lower().replace("_", " ").split())
@@ -69,7 +95,9 @@ def fallback_plan(question: str, df: pd.DataFrame, context: dict[str, Any]) -> P
     def unsupported(reason: str) -> Plan:
         return Plan(unsupported_reason=reason)
 
-    if any(word in q for word in UNSUPPORTED_WORDS) or re.search(r"\b(19|20)\d\d\b", q):
+    cleaning = bool(_CLEANING.search(q))
+    blocked = [w for w in UNSUPPORTED_WORDS if not (cleaning and w in ("clean", "delete", "remove"))]
+    if any(word in q for word in blocked) or re.search(r"\b(19|20)\d\d\b", q):
         return unsupported("This needs filtering, forecasting or another analysis the tools do not provide.")
     # A category value in the question (e.g. "in West") implies filtering.
     for column in categorical:
@@ -78,6 +106,9 @@ def fallback_plan(question: str, df: pd.DataFrame, context: dict[str, Any]) -> P
             len(v) > 2 and re.search(rf"\b{re.escape(v.lower())}\b", q) for v in values
         ):
             return unsupported(f"Filtering to a specific {column} value is not supported.")
+
+    if cleaning:
+        return cleaning_plan(q)
 
     calls: list[ToolCall] = []
 
@@ -160,7 +191,7 @@ def is_grounded(answer: str, results: list[dict[str, Any]]) -> bool:
 
 def compact(result: dict[str, Any]) -> dict[str, Any]:
     """Reduce a tool result to what may be sent to the external LLM."""
-    data = {k: v for k, v in result["data"].items() if k != "figure"}
+    data = {k: v for k, v in result["data"].items() if k not in ("figure", "cleaned", "fill_values")}
     if data.get("identifier_like"):
         for key in ("results", "highest", "lowest", "preview"):
             data.pop(key, None)
@@ -201,6 +232,14 @@ def template_answer(results: list[dict[str, Any]]) -> str:
                 lines.append(f"{d['excluded_rows_missing_group']} rows with no {d['group_by']} are excluded.")
             if d["duplicate_rows_included"]:
                 lines.append(f"Totals include {d['duplicate_rows_included']} duplicate rows.")
+        elif tool == "data_cleaner":
+            lines.append(
+                f"Prepared a cleaned copy: {d['rows_before']} rows to {d['rows_after']}. "
+                f"Duplicates removed: {d['duplicates_removed']}. Rows dropped for missing values: "
+                f"{d['rows_dropped_for_missing']}. Cells filled: {sum(d['cells_filled'].values())}. "
+                f"Cells trimmed: {d['cells_trimmed']}. Missing values: {d['missing_before']} to "
+                f"{d['missing_after']}. Your data is unchanged until you press Apply."
+            )
         elif tool == "chart_generator":
             columns = d["x"] if d["y"] is None else f"{d['y']} by {d['x']}"
             lines.append(f"Created a {d['chart_type']} chart of {columns}.")
@@ -265,8 +304,12 @@ def execute_node(state: AgentState) -> dict[str, Any]:
             "attempt": state["attempts"], "source": state["source"],
         }
         start = time.perf_counter()
+        # Tools listed after a cleaning step analyse the cleaned copy.
+        working = next(
+            (r["data"]["cleaned"] for r in reversed(results) if r["tool"] == "data_cleaner"), state["df"]
+        )
         try:
-            data = run_tool(state["df"], call.tool, call.arguments)
+            data = run_tool(working, call.tool, call.arguments)
             results.append({"tool": call.tool, "arguments": call.arguments, "data": data})
             entry["status"] = "success"
         except Exception as exc:  # one bad tool must not crash the app

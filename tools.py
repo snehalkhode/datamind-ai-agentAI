@@ -1,4 +1,4 @@
-"""The five analytical tools and the registry that exposes them to the agent.
+"""The analytical and cleaning tools and the registry that exposes them to the agent.
 
 All numbers shown by the app are computed here with Pandas, never by the LLM.
 """
@@ -10,7 +10,8 @@ from typing import Any
 import pandas as pd
 import plotly.express as px
 
-from schemas import ChartArgs, GroupArgs, NoArgs, StatsArgs, StrictArgs
+from cleaning import clean_data
+from schemas import ChartArgs, CleanArgs, GroupArgs, NoArgs, StatsArgs, StrictArgs
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_GROUPS = 50
@@ -211,6 +212,7 @@ TOOL_REGISTRY: dict[str, tuple[Callable[..., dict[str, Any]], type[StrictArgs]]]
     "statistical_analyzer": (analyze_statistics, StatsArgs),
     "group_analyzer": (analyze_groups, GroupArgs),
     "chart_generator": (generate_chart, ChartArgs),
+    "data_cleaner": (clean_data, CleanArgs),
 }
 
 

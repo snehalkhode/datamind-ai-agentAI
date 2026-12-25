@@ -11,6 +11,7 @@ ToolName = Literal[
     "statistical_analyzer",
     "group_analyzer",
     "chart_generator",
+    "data_cleaner",
 ]
 
 
@@ -39,6 +40,12 @@ class ChartArgs(StrictArgs):
     x: str
     y: str | None = None
     agg: Literal["sum", "mean", "count"] | None = None
+
+
+class CleanArgs(StrictArgs):
+    remove_duplicates: bool = True
+    missing: Literal["keep", "drop_rows", "fill"] = "keep"
+    trim_whitespace: bool = True
 
 
 class ToolCall(BaseModel):
