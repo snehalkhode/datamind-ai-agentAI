@@ -1,0 +1,19 @@
+# secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# private datasets (only the synthetic sample is tracked)
+*.csv
+!data/sales.csv
+
+.DS_Store
+.vscode/
